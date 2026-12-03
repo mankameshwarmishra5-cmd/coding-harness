@@ -25,6 +25,7 @@ import sys
 import urllib.error
 import urllib.request
 import time
+import platform
 
 
 TOOLS = [
@@ -46,6 +47,7 @@ TOOLS = [
         }
     }
 ]
+MAX_STEPS = 20
 
 def load_dotenv(path):
     """
@@ -134,19 +136,114 @@ def read_file(path):
 
 
 def execute_tool(name, arguments_json):
-    arguments = json.loads(arguments_json)
+    try:
+        arguments = json.loads(arguments_json)
 
-    if name == "read_file":
-        return read_file(arguments["path"])
+        if name == "read_file":
+            return read_file(arguments["path"])
 
-    return f"Error: Unknown tool: {name}"
+        return f"Error: Unknown tool: {name}"
 
+    except Exception as e:
+        return f"Error: {e}"
+
+def agent_loop(messages, base_url, api_key, model):
+
+    for step in range(MAX_STEPS):
+
+        data = call_llm(base_url, api_key, model, messages, TOOLS)
+
+        if data is None:
+            return "Error: Could not get a response from the model."
+
+        usage = data.get("usage", {})
+        prompt_tokens = usage.get("prompt_tokens", 0)
+        completion_tokens = usage.get("completion_tokens", 0)
+
+        print(
+            f"[tokens: {prompt_tokens} in, {completion_tokens} out]",
+            file=sys.stderr
+        )
+
+        message = data["choices"][0]["message"]
+        tool_calls = message.get("tool_calls")
+
+        if not tool_calls:
+            messages.append({
+                "role": "assistant",
+                "content": message.get("content", "")
+            })
+            return message.get("content", "")
+
+        messages.append({
+            "role": "assistant",
+            "content": message.get("content", ""),
+            "tool_calls": tool_calls
+        })
+        
+
+        for tool_call in tool_calls:
+
+            tool_name = tool_call["function"]["name"]
+            arguments_json = tool_call["function"]["arguments"]
+
+            print(
+                f"  -> {tool_name}({arguments_json})",
+                file=sys.stderr
+            )
+
+            result = execute_tool(tool_name, arguments_json)
+
+            messages.append({
+                "role": "tool",
+                "tool_call_id": tool_call["id"],
+                "content": result
+            })
+
+    return "Stopped: reached the step limit."
+
+def build_system_prompt():
+    return f"""You are a coding assistant running in the user's terminal.
+The current working directory is {os.getcwd()}.
+The operating system is {platform.system()}.
+You can use tools to read files. Use them instead of guessing.
+Keep your answers short."""
+
+def handle_input(line, messages, base_url, api_key, model):
+
+    if line.startswith("/"):
+        if line == "/exit":
+            return True
+
+        elif line == "/clear":
+            del messages[1:]
+            print("Conversation cleared.")
+
+        elif line == "/help":
+            print("Available commands:")
+            print("  /help  - Show available commands")
+            print("  /clear - Clear conversation history")
+            print("  /exit  - Exit the program")
+
+        else:
+            print(f"Unknown command: {line}")
+
+        return False
+
+    messages.append({
+        "role": "user",
+        "content": line
+    })
+
+    print(agent_loop(messages, base_url, api_key, model))
+
+    return False
 
 def main():
-    # Look for .env in the current folder, then in the folder above this file
-    # (the repo root), so it is found even when you run the harness elsewhere.
+    # Load environment variables
     load_dotenv(".env")
     load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".env"))
+
     base_url = os.environ.get("LLM_BASE_URL", "")
     api_key = os.environ.get("LLM_API_KEY", "")
     model = os.environ.get("LLM_MODEL", "")
@@ -155,70 +252,36 @@ def main():
         print("Error: please set LLM_BASE_URL and LLM_MODEL (see .env.example).", file=sys.stderr)
         return 1
 
-    # TODO(phase 0): read the prompt from the command line:  python main.py -p "your prompt"
-    #                (look at sys.argv)
-    if len(sys.argv) > 2 and sys.argv[1] == "-p":
-        prompt = sys.argv[2]
-    else:
-        prompt = "Say hello in one short sentence."
-
-    # A conversation is just a list of messages. Each has a role and some content.
+    # Create conversation history
     messages = [
-        {"role": "user", "content": prompt},
+        {"role": "system", "content": build_system_prompt()}
     ]
 
-    data = call_llm(base_url, api_key, model, messages, TOOLS)
+    # One-time prompt mode
+    if len(sys.argv) > 2 and sys.argv[1] == "-p":
+        handle_input(
+            sys.argv[2], messages, base_url, api_key, model
+        )
+        return 0
 
-    # The response looks like:
-    # {
-    #   "choices": [ { "message": { "role": "assistant", "content": "Hello!" }, "finish_reason": "stop" } ],
-    #   "usage":   { "prompt_tokens": 12, "completion_tokens": 3, "total_tokens": 15 }
-    # }
-    if data is None:
-        return 1
-    
-    message = data["choices"][0]["message"]
+    # Interactive chat mode
+    while True:
+        try:
+            line = input("> ")
+        except EOFError:
+            break
 
-    if message.get("tool_calls"):
-        messages.append({
-            "role": "assistant",
-            "content": message.get("content"),
-            "tool_calls": message["tool_calls"]
-        })
+        if not line.strip():
+            continue
 
-        for tool_call in message["tool_calls"]:
-            tool_name = tool_call["function"]["name"]
-            arguments_json = tool_call["function"]["arguments"]
+        should_exit = handle_input(
+            line, messages, base_url, api_key, model
+        )
 
-            print(f"Executing tool: {tool_name}", file=sys.stderr)
+        if should_exit:
+            break
 
-            result = execute_tool(tool_name, arguments_json)
-
-        messages.append({
-            "role": "tool",
-            "tool_call_id": tool_call["id"],
-            "content": result
-        })
-
-        data = call_llm(base_url, api_key, model, messages, TOOLS)
-
-        if data is None:
-            return 1
-
-        message = data["choices"][0]["message"]
-
-    reply = message.get("content", "")
-    print(reply)
-
-    usage = data.get("usage", {})
-    prompt_tokens = usage.get("prompt_tokens", 0)
-    completion_tokens = usage.get("completion_tokens", 0)
-    print(f"[tokens: {prompt_tokens} in, {completion_tokens} out]", file=sys.stderr)
-
-    # TODO(phase 0): print the token usage (data["usage"]) to stderr, so it does
-    #                not mix with the answer on stdout.
     return 0
-
 
 if __name__ == "__main__":
     sys.exit(main())
