@@ -1,155 +1,225 @@
-# Build Your Own Coding Harness
+# Coding Harness
 
-In this project you will build your own coding assistant that runs in the terminal, similar to
-Claude Code. You will build it from scratch, in one day, in Python or JavaScript.
+A small, terminal-based coding assistant built with Python’s standard library. It connects to an OpenAI-compatible Chat Completions API, gives the model a set of project tools, and runs a controlled agent loop so it can inspect files, make changes, run commands, and use project-specific instructions.
 
-When you finish, you will be able to open a terminal in any folder and type something like:
+The active implementation is `harness/main.py`. The repository also includes the original Python and JavaScript starter files and phase-by-phase learning materials.
 
-```
-> Create a Python calculator with tests and run them.
-```
+## How it works
 
-Your program will then read files, write files and run commands on its own, ask you for
-permission before anything risky, and keep going until the task is done.
+The model does not access the filesystem or shell directly. It requests a tool call, and the harness decides whether and how to perform it. Tool results are added to the conversation, and the model can then take another step.
 
-You don't need a paid API key. Every step works with free models.
-
-## How a coding assistant works
-
-A large language model (LLM) can only do one thing: it reads text and writes text. It cannot
-open a file or run a program.
-
-So how does a tool like Claude Code edit your files? There is a normal program around the model,
-called the **harness**. The harness talks to the model, and when the model asks for something
-("please read `app.py`"), the harness does it and sends the result back.
-
-```
-            ┌───────────────────────── your harness ─────────────────────────┐
-  you ───►  │  1. send the conversation + a list of tools to the LLM          │
-            │  2. LLM replies: "please run read_file('app.py')"               │ ◄──► LLM API
-            │  3. harness runs read_file, adds the result to the conversation │      (Groq, Gemini,
-            │  4. go back to step 1 ... until the LLM replies with plain text │       OpenRouter, ...)
-            └────────────────────────────────────────────────────────────────┘
-                                   │ reads / writes / runs
-                                   ▼
-                             your project files
+```mermaid
+flowchart LR
+    U[User prompt or chat] --> H[Harness]
+    H -->|messages and tool schemas| L[Chat Completions API]
+    L -->|text or tool calls| H
+    H -->|read, write, run, load skill| P[Project files and processes]
+    P -->|tool results| H
+    H -->|updated conversation| L
+    H -->|final answer| U
 ```
 
-The model asks for a tool, the harness runs it, the result goes back to the model, and this
-repeats until the model gives a final answer. This cycle is called the **agent loop**, and every
-coding assistant is built around it. Today you will build the loop and everything around it.
+## Features
 
-## The phases
+- One-shot prompts with `-p` and interactive chat with conversation history.
+- Tool calling, including multiple tool calls in one model response, with a maximum of 20 agent-loop steps.
+- `read_file(path)` for reading text files.
+- `write_file(path, content)` for creating or replacing files and parent folders. The harness asks before writing.
+- `run_command(command)` for shell commands in the current working directory. It captures stdout and stderr, includes the exit code, truncates output over 10,000 characters, and stops commands at the configured timeout. The harness asks before running commands.
+- `--yes` to automatically approve file writes and shell commands.
+- Skills discovered from `skills/*/SKILL.md`. Load them with `/skill-name [arguments]` or let the model load them with `use_skill(name)`.
+- `/help`, `/clear`, and `/exit` chat commands. `/tokens` shows an approximate history size, and `/compact` requests a summary of the conversation.
+- `run_subagent(task)` for a separate, fresh conversation. A subagent receives the other tools but cannot start another subagent.
+- Project instructions from `AGENTS.md`, when that file exists in the current working directory.
+- API request token counts in the terminal output. These are per-response counts; `/tokens` is a rough estimate of conversation size.
 
-Do the phases in order. Each phase has a guide in [`docs/`](docs/) and a set of automatic tests.
+## Technology
 
-| Phase | What you build | What you learn | Time |
-|---|---|---|---|
-| [0. Talk to the LLM](docs/phase-0.md) | A program that sends one prompt and prints the answer | An LLM API is an ordinary web request, and it remembers nothing between requests | 45 min |
-| [1. Tools](docs/phase-1.md) | A `read_file` tool the model can ask for | The model never runs anything itself. It asks, and your program does the work | 1 hr |
-| [2. The agent loop](docs/phase-2.md) | The loop, a chat mode with memory, slash commands | An agent is a loop around the API | 1.5 hr |
-| [3. Write, run, stay safe](docs/phase-3.md) | `write_file`, `run_command`, permission prompts | Why a program that runs AI-written commands needs safety checks | 1 hr |
-| [4. Skills](docs/phase-4.md) | Instruction files (`SKILL.md`) that the user or the model can load | Why you load knowledge only when it is needed | 1.5 hr |
-| [5. Stretch goals](docs/phase-5.md) (optional) | Subagents, `AGENTS.md`, compaction | How to handle long and complex tasks | Any time left |
+- Python 3.8 or newer for the active harness and test runner.
+- Python standard library only; no package installation is required.
+- `urllib` for HTTP requests, `subprocess` for shell commands, and `pathlib`/`os` for project files.
+- An OpenAI-compatible Chat Completions endpoint whose model supports tool calling.
+- A local Python mock server and test runner; tests do not require a real API key or internet access.
 
-Before you start, read these three pages. They take about 20 minutes.
+The repository contains a JavaScript starter for the learning exercises. The active implementation and `harness.json` configuration use Python.
 
-1. [Setup](docs/setup.md): get a free API key and make your first call.
-2. [Primer](docs/primer.md): HTTP, JSON, environment variables and other basics. Skip the parts you already know.
-3. [Contract](docs/contract.md): the exact rules your program must follow so the tests can check it.
+## Project layout
 
-Keep the [Glossary](docs/glossary.md) and [Troubleshooting](docs/troubleshooting.md) pages open
-while you work.
-
-## Quick start
-
-```bash
-# 1. Copy the starter code for your language into a folder called harness/
-cp -r starter/python harness          # Python
-cp -r starter/javascript harness      # or JavaScript
-
-# 2. Tell the test runner how to start your program
-cp harness.example.json harness.json  # JavaScript: edit the command inside it
-
-# 3. Add your free API key (see docs/setup.md)
-cp .env.example .env
-
-# 4. Run your program against the real model
-python harness/main.py                # JavaScript: node harness/index.js
-
-# 5. Run the Phase 0 tests
-python tests/run.py 0
+```text
+coding-harness/
+├── harness/
+│   └── main.py                 Active Python harness
+├── skills/
+│   └── review-change/
+│       └── SKILL.md            Included review skill
+├── my-skills/
+│   └── review-change/
+│       └── SKILL.md            Copy of the included skill
+├── docs/
+│   ├── setup.md                Provider and setup notes
+│   ├── contract.md             Test and behavior contract
+│   ├── phase-0.md ... phase-5.md
+│   ├── primer.md
+│   ├── glossary.md
+│   └── troubleshooting.md
+├── tests/
+│   ├── run.py                  Test runner
+│   ├── cases.py                Phase test cases
+│   ├── framework.py            Test helpers
+│   └── mock_server.py          Local fake model server
+├── examples/
+│   ├── playground/             Small project for practice
+│   └── skills/                 Sample skills
+├── starter/
+│   ├── python/main.py          Phase 0 Python starter
+│   └── javascript/index.js     Phase 0 JavaScript starter
+├── hello.py                    Small standalone example script
+├── harness.example.json        Example test-runner configuration
+├── harness.json                Active test-runner configuration
+└── .env.example                Environment-variable template
 ```
 
-If the `python` command is not found, use `python3` (macOS and Linux) or `py` (Windows) instead,
-both in the terminal and in `harness.json`. On Windows, also use `copy` (or `xcopy /E` for folders)
-instead of `cp`.
+## Windows setup
 
-## How the tests work
+### 1. Install Python
 
-The tests don't use a real model. The test runner starts a fake model server on your computer,
-tells your program to use it, and then checks three things:
+Install Python 3.8 or newer and make sure the Python launcher or `python` command is available. In PowerShell, check with:
 
-- what your program sent: the JSON of every request (messages, tools, tool results)
-- what your program did: which files it created, which commands it ran, whether it asked for permission
-- what your program printed, and whether it exited without crashing
-
-Because the fake server gives scripted answers, the tests are free, work without internet and
-take a few seconds.
-
-```bash
-python tests/run.py 0          # tests for one phase
-python tests/run.py 0 1 2      # tests for several phases
-python tests/run.py all        # all required phases (0 to 4)
-python tests/run.py 3 -v       # also show your program's output for failed tests
-python tests/run.py 3 -k deny  # only the tests with "deny" in their name
+```powershell
+py -3 --version
 ```
 
-The test runner is written in Python, so you need Python 3.8 or newer installed even if you write
-your harness in JavaScript.
+If `py` is unavailable but `python` works, use `python` in the commands below.
+Open PowerShell in the repository folder before continuing:
 
-When a test fails, read its message first. If you need more detail, open
-[`tests/cases.py`](tests/cases.py) and find the test. Each test is about ten lines long and shows
-exactly what it expects.
-
-Passing the tests is not the end of a phase. Each guide also has a "Try it with a real model"
-section. Real models behave less predictably than the fake one, so always try that part too.
-
-## Rules for the day
-
-- **Language.** Use Python, or JavaScript with Node.js 18 or newer. You may use libraries, but
-  write the API calls and the agent loop yourself. Do not use an agent framework such as LangChain
-  or the OpenAI Agents SDK. The point of the day is to build that part yourself.
-- **Understand your code.** At the end of the day you will explain your harness in a one-to-one
-  evaluation: what you built, how it works and why you made your choices. Every phase guide ends
-  with a list of questions under "Be ready to explain". Use them to prepare.
-- **AI assistants.** Follow your event's rules about using AI coding tools. Either way, you must
-  be able to explain every part of your code.
-- **Safety.** Your harness will run commands written by an AI. Test it inside a separate practice
-  folder, never in your home folder, and keep the permission prompts switched on (Phase 3).
-
-## What's in this repository
-
+```powershell
+Set-Location C:\path\to\coding-harness
 ```
-README.md                this page
-harness.example.json     copy to harness.json; tells the tests how to start your program
-.env.example             copy to .env; your model settings (never commit .env)
-docs/
-  setup.md               free model providers, API keys, first run
-  primer.md              HTTP, JSON, environment variables, stdin/stdout, processes
-  contract.md            the exact behaviour the tests check
-  phase-0.md ... phase-5.md
-  glossary.md            every term used in the guides
-  troubleshooting.md     common errors and how to fix them
-starter/
-  python/main.py         Phase 0 starting point (no packages needed)
-  javascript/index.js    Phase 0 starting point (no packages needed)
-examples/
-  skills/                sample skills to try in Phase 4
-  playground/            a small project with bugs, for trying out your harness
-tests/
-  run.py                 the test runner
-  cases.py               all the tests, grouped by phase
-  mock_server.py         the fake model server
-  framework.py           test runner internals
+
+### 2. Configure a model endpoint
+
+Copy the environment template, then edit `.env`:
+
+```powershell
+Copy-Item .env.example .env
+notepad .env
 ```
+
+Set the three values for a provider that supports the OpenAI-compatible Chat Completions format and tool calling:
+
+```dotenv
+LLM_BASE_URL=https://provider.example/v1
+LLM_API_KEY=your_key_here
+LLM_MODEL=your_tool-capable_model
+```
+
+Use the actual endpoint, key, and model name from your provider. The values above are placeholders, not working credentials. `.env` is ignored by Git; keep your real key there or in your shell environment, and do not paste it into source files or commit it.
+
+Optional settings:
+
+| Variable | Purpose | Default |
+|---|---|---:|
+| `LLM_COMMAND_TIMEOUT` | Maximum seconds for one `run_command` call | `30` |
+| `LLM_CONTEXT_LIMIT` | Approximate history size before automatic compaction | `100000` |
+
+Set optional limits in the process environment before launching the harness. For example:
+
+```powershell
+$env:LLM_COMMAND_TIMEOUT = "60"
+$env:LLM_CONTEXT_LIMIT = "50000"
+```
+
+The harness honors API settings already set in the process environment instead of replacing them with `.env` values. This lets the test runner point the harness at its mock server.
+
+### 3. Start the harness
+
+Run commands from the project folder. The current working directory is the project the harness reads and modifies.
+
+```powershell
+# Interactive chat
+py -3 harness/main.py
+
+# One request, then exit
+py -3 harness/main.py -p "Explain the files in this project"
+
+# Automatically approve writes and commands
+py -3 harness/main.py --yes -p "Run the project's tests"
+```
+
+For normal use, leave `--yes` off so the harness can ask before writing or running commands. At a permission prompt, only `y` or `yes` approves; other input and end-of-input deny the action.
+
+## Commands and tools
+
+In interactive chat:
+
+| Command | Action |
+|---|---|
+| `/help` | List chat commands and available skills |
+| `/clear` | Clear conversation history |
+| `/exit` | Exit chat |
+| `/tokens` | Show an approximate history-size estimate |
+| `/compact` | Ask the model to summarize the conversation |
+
+For example, the included skill can be loaded with:
+
+```text
+/review-change harness/main.py
+```
+
+Skills can also be loaded by the model through `use_skill`. Their instructions are loaded on demand rather than included in full in every request.
+
+The model can use `read_file` without approval. `write_file` and `run_command` require approval unless `--yes` is set. Commands run in the directory from which the harness was started.
+
+## Practical example
+
+Try the included playground in a copy so the original example stays intact:
+
+```powershell
+$Repo = (Resolve-Path .).Path
+$Practice = Join-Path $env:TEMP "coding-harness-playground"
+Copy-Item -Recurse (Join-Path $Repo "examples\playground") $Practice
+$Harness = Join-Path $Repo "harness\main.py"
+Set-Location $Practice
+py -3 $Harness
+```
+
+Then ask the harness:
+
+```text
+Run the tests with python -m unittest -v. Read the failing tests and relevant source files, fix the bugs, then run the tests again and summarize the changes.
+```
+
+Review each permission prompt before answering. Use `/exit` when finished.
+
+## Tests
+
+The tests use a local mock model server, so they do not use your provider key or make API requests to a real model. From the repository root:
+
+```powershell
+py -3 tests/run.py all
+```
+
+`all` runs the required phases, 0 through 4. Phase 5 contains optional stretch tests and must be selected separately:
+
+```powershell
+py -3 tests/run.py 5
+```
+
+You can run one phase or request verbose output:
+
+```powershell
+py -3 tests/run.py 3
+py -3 tests/run.py 3 -v
+py -3 tests/run.py 3 -k timeout
+```
+
+## Limitations and future work
+
+- The model and its tool-calling ability affect how well tasks go. Small or incompatible models may not use tools reliably.
+- Shell commands run with the current user's permissions. Approval prompts reduce accidental actions, but they do not sandbox commands; review each command carefully.
+- `--yes` skips all write and command confirmations.
+- Conversation size and token estimates are approximate. Automatic compaction happens before a new user turn, not during a long sequence of tool calls.
+- The harness does not stream model output, show file diffs, or provide an `edit_file` tool.
+- Token counts are printed per model response; `/tokens` estimates history size rather than a cumulative usage total.
+
+Possible next improvements include file-diff previews, exact-match editing, a safer command policy, compaction during long agent loops, saved conversations, and cumulative token reporting.
